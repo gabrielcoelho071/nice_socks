@@ -1,4 +1,5 @@
 import json
+from time import strftime
 
 from flask import Flask, jsonify, render_template, request, redirect, url_for, flash
 from sqlalchemy import select
@@ -13,215 +14,81 @@ app = Flask(__name__)
 app.config['JWT_SECRET_KEY'] = "03050710"
 jwt = JWTManager(app)
 
-def roles_required(*roles):
-    def wrapper(fn):
-        @wraps(fn)
-        def decorated(*args, **kwargs):
-            current_user = get_jwt_identity()
-            db = local_session()
-            try:
-                sql = select(Pessoa).where(Pessoa.cpf_pessoa == current_user)
-                user = db.execute(sql).scalar()
-                if user and user.cargo in roles:
-                    return fn(*args, **kwargs)
-                return jsonify(msg="Acesso negado: privilégios insuficientes"), 403
-            finally:
-                db.close()
-        return decorated
-    return wrapper
-
-@app.route('/login', methods=['POST'])
-def login():
-    dados = request.get_json()
-    cpf_pessoa = dados.get('cpf_pessoa')
-    senha = dados.get('senha')
-
-    db_session = local_session()
-
-    try:
-        # Verifica se cpf_pessoa e senha foram fornecidos
-        if not cpf_pessoa or not senha:
-            return jsonify({'msg': 'cpf_pessoa e senha são obrigatórios'}), 400
-
-        # Consulta o usuário pelo CPF
-        sql = select(Pessoa).where(Pessoa.cpf_pessoa == cpf_pessoa)
-        user = db_session.execute(sql).scalar()
-
-        # Verifica se o usuário existe e se a senha está correta
-        if user and user.check_password_hash(senha):
-            access_token = create_access_token(identity=cpf_pessoa)  # Gera o token de acesso
-            cargo = user.cargo  # Obtém o cargo do usuário
-            nome = user.nome_pessoa  # Obtém o nome do usuário
-            print(f"Login bem-sucedido: {nome}, cargo: {cargo}")  # Diagnóstico
-            # login_user(user)
-            return jsonify(access_token=access_token, cargo=cargo, nome=nome)  # Retorna o nome também
-        print("Credenciais inválidas.")  # Diagnóstico
-        return jsonify({'msg': 'Credenciais inválidas'}), 401
-    finally:
-        db_session.close()
-@app.route('/cadastro_pessoas_login', methods=['POST'])
-# @jwt_required()
-# @roles_required('admin')
-def cadastro():
-    dados = request.get_json()
-    nome_pessoa = dados['nome_pessoa']
-    cpf_pessoa = dados['cpf_pessoa']
-    cargo = dados.get('cargo', 'cliente')  # padrão vira cliente
-    senha = dados['senha']
-
-    # 🔹 Sempre força status como "Ativo"
-    status_pessoa = "Ativo"
-
-    if not nome_pessoa or not cpf_pessoa or not senha:
-        return jsonify({"msg": "Nome, cpf_pessoa e senha são obrigatórios"}), 400
-
-    # 🔹 Se o cargo for admin → valida CPF
-    if cargo == "admin":
-        if not cpf or len(cpf) != 11 or not cpf.isdigit():
-            return jsonify({"msg": "O CPF do admin deve conter exatamente 11 dígitos numéricos."}), 400
-    else:
-        # 🔹 Se não for admin → ignora CPF e zera para evitar lixo
-        cpf = None
-
-    db_session = local_session()
-    try:
-        # Verificar se o usuário já existe
-        user_check = select(Pessoa).where(Pessoa.cpf_pessoa == cpf_pessoa)
-        usuario_existente = db_session.execute(user_check).scalar()
-
-        if usuario_existente:
-            return jsonify({"msg": "Usuário já existe"}), 400
-
-        novo_usuario = Pessoa(
-            nome_pessoa=nome_pessoa,
-            cpf=cpf,
-            cargo=cargo,
-            salario=salario,
-            status_pessoa=status_pessoa,  # sempre "Ativo"
-            cpf_pessoa=cpf_pessoa
-        )
-        novo_usuario.set_senha_hash(senha)
-        db_session.add(novo_usuario)
-        db_session.commit()
-
-        user_id = novo_usuario.id_pessoa
-        return jsonify({"msg": "Usuário criado com sucesso", "user_id": user_id}), 201
-
-    except Exception as e:
-        db_session.rollback()
-        return jsonify({"msg": f"Erro ao registrar usuário: {str(e)}"}), 500
-    finally:
-        db_session.close()
-
-@app.route('/update_insumo/<int:id_insumo>', methods=['PUT'])
-def update_insumo(id_insumo):
-    db_session = local_session()
-    try:
-        # Se não houver JSON, define um dicionário vazio
-        data = request.get_json(silent=True) or {}
-
-        insumo = db_session.query(Insumo).filter_by(id_insumo=id_insumo).first()
-        if not insumo:
-            return jsonify({"error": "Insumo não encontrado"}), 404
-
-        # Atualiza os dados apenas se vierem no JSON, senão mantém os atuais
-        insumo.nome_insumo = data.get('nome_insumo', insumo.nome_insumo)
-        insumo.qtd_insumo = data.get('qtd_insumo', insumo.qtd_insumo)
-        insumo.custo = data.get('custo', insumo.custo)
-        insumo.categoria_id = data.get('categoria_id', insumo.categoria_id)
-
-        LIMITE_MINIMO = 5
-        if insumo.qtd_insumo <= LIMITE_MINIMO:
-            # pega todos os lanches que usam esse insumo
-            lanches_relacionados = (
-                db_session.query(Lanche)
-                .join(Lanche_insumo, Lanche.id_lanche == Lanche_insumo.lanche_id)
-                .filter(Lanche_insumo.insumo_id == insumo.id_insumo)
-                .all()
-            )
-
-            # desativa os lanches
-            for lanche in lanches_relacionados:
-                lanche.disponivel = False
-
-        db_session.commit()
-        return jsonify({
-            "success": True,
-            "message": "Insumo atualizado com sucesso.",
-            "insumo": insumo.serialize()
-        }), 200
-
-    except Exception as e:
-        db_session.rollback()
-        return jsonify({"error": str(e)}), 500
-    finally:
-        db_session.close()
-
 # Cadastro (POST)
-@app.route('/usuarios', methods=['POST'])
-def cadastro_usuarios():
-    dados = request.get_json()
-    nome_pessoa = dados['nome_pessoa']
-    cpf_pessoa = dados['cpf_pessoa']
-    cargo = dados.get('cargo','cliente')
-    senha = dados['senha']
-    cpf = dados['cpf']
-    # salario = dados['salario']
-
-    if not nome_pessoa or not cpf_pessoa or not senha:
-        return jsonify({"msg": "Nome de usuário, cpf_pessoa e senha são obrigatórios"}), 400
-
-    banco = local_session()
-    try:
-        # Verificar se o usuário já existe
-        user_check = select(Pessoa).where(Pessoa.nome_pessoa == nome_pessoa)
-        usuario_existente = banco.execute(user_check).scalar()
-
-        if usuario_existente:
-            return jsonify({"msg": "Usuário já existe"}), 400
-
-        novo_usuario = Pessoa(nome_pessoa=nome_pessoa, cpf_pessoa=cpf_pessoa, cargo=cargo)
-        novo_usuario.set_senha_hash(senha)
-        banco.add(novo_usuario)
-        banco.commit()
-
-        user_id = novo_usuario.id_pessoa
-        return jsonify({"msg": "Usuário criado com sucesso", "user_id": user_id}), 201
-    except Exception as e:
-        banco.rollback()
-        return jsonify({"msg": f"Erro ao registrar usuário: {str(e)}"}), 500
-    finally:
-        banco.close()
-
-@app.route('/lanches', methods=['POST'])
-# @jwt_required()
-# @roles_required('cliente', 'garcom', 'cozinha','admin')
-def cadastrar_lanche():
+@app.route('/pessoas', methods=['POST'])
+def cadastrar_pessoas():
     db_session = local_session()
     try:
-        dados_lanche = request.get_json()
+        dados_pessoas = request.get_json()
 
-        campos_obrigatorios = ["nome_lanche", "descricao_lanche", "valor_lanche"]
+        campos_obrigatorios = ["nome_pessoa", "cpf_pessoa", "cargo", "senha"]
 
-        if not all(campo in dados_lanche for campo in campos_obrigatorios):
+        if not all(campo in dados_pessoas for campo in campos_obrigatorios):
             return jsonify({"error": "Campo inexistente"}), 400
 
-        if any(not dados_lanche[campo] for campo in campos_obrigatorios):
+        if any(not dados_pessoas[campo] for campo in campos_obrigatorios):
             return jsonify({"error": "Preencher todos os campos"}), 400
 
         else:
-            nome_lanche = dados_lanche['nome_lanche']
-            descricao_lanche = dados_lanche['descricao_lanche']
-            valor_lanche = dados_lanche['valor_lanche']
-            form_novo_lanche = Lanche(
-                nome_lanche=nome_lanche,
-                descricao_lanche=descricao_lanche,
-                valor_lanche=valor_lanche
+            nome_pessoa = dados_pessoas["nome_pessoa"]
+            cpf = dados_pessoas["cpf_pessoa"]
+            cargo = dados_pessoas["cargo"]
+            senha = dados_pessoas["senha"]
+
+            if not cpf or len(cpf) != 11:
+                return jsonify({"msg": "O CPF deve conter exatamente 11 dígitos numéricos."}), 400
+
+
+            form_nova_pessoa = Pessoa(
+                nome_pessoa=nome_pessoa,
+                cpf_pessoa=cpf,
+                cargo=cargo
             )
-            print(form_novo_lanche)
-            form_novo_lanche.save(db_session)
-            dicio = form_novo_lanche.serialize()
-            resultado = {"success": "Cadastrado com sucesso", "lanches": dicio}
+            form_nova_pessoa.set_senha_hash(senha)
+            form_nova_pessoa.save(db_session)
+            dicio = form_nova_pessoa.serialize()
+            resultado = {"success": "Cadastrado com sucesso", "pessoas": dicio}
+
+            return jsonify(resultado), 201
+
+    except Exception as e:
+        return jsonify({"error": str(e)})
+    finally:
+        db_session.close()
+
+
+@app.route('/produtos', methods=['POST'])
+def cadastrar_produto():
+    db_session = local_session()
+    try:
+        dados_produto = request.get_json()
+
+        campos_obrigatorios = ["id_categoria", "nome_produto", "tamanho", "genero", "marca_produto", "custo_produto"]
+
+        if not all(campo in dados_produto for campo in campos_obrigatorios):
+            return jsonify({"error": "Campo inexistente"}), 400
+
+        if any(not dados_produto[campo] for campo in campos_obrigatorios):
+            return jsonify({"error": "Preencher todos os campos"}), 400
+
+        else:
+            id_categoria = dados_produto['id_categoria']
+            nome_produto = dados_produto['nome_produto']
+            tamanho = dados_produto['tamanho']
+            marca_produto = dados_produto['marca_produto']
+            custo_produto = dados_produto['custo_produto']
+            genero = dados_produto['genero']
+            form_novo_produto = Produto(
+                id_categoria=id_categoria,
+                nome_produto=nome_produto,
+                tamanho=tamanho,
+                marca_produto=marca_produto,
+                custo_produto=custo_produto,
+                genero=genero
+            )
+            form_novo_produto.save(db_session)
+            dicio = form_novo_produto.serialize()
+            resultado = {"success": "Cadastrado com sucesso", "produtos": dicio}
 
             return jsonify(resultado), 201
 
@@ -231,27 +98,31 @@ def cadastrar_lanche():
         db_session.close()
 
 @app.route("/entradas", methods=["POST"])
-# @jwt_required()
-# @roles_required('admin')
 def cadastrar_entrada():
     dados = request.json
 
     # Campos obrigatórios
-    campos_obrigatorios = ["insumo_id", "qtd_entrada", "data_entrada", "nota_fiscal", "valor_entrada"]
+    campos_obrigatorios = ["id_pessoa", "id_produto", "quantidade", "nota_fiscal", "valor_entrada"]
     if not all(campo in dados for campo in campos_obrigatorios):
         return jsonify({"error": "Campos obrigatórios ausentes"}), 400
 
     if any(dados[campo] == "" for campo in campos_obrigatorios):
         return jsonify({"error": "Preencha todos os campos"}), 400
 
-    # Verificar se o insumo existe
-    insumo = local_session.query(Insumo).filter_by(id_insumo=dados["insumo_id"]).first()
-    if not insumo:
+    # Verificar se o produto existe
+    produto = local_session.query(Produto).filter_by(id_produto=dados["id_produto"]).first()
+    if not produto:
         return jsonify({"error": "Insumo não encontrado"}), 404
+    # Verificar se a pessoa existe
+    pessoa = local_session.query(Pessoa).filter_by(id_pessoa=dados["id_pessoa"]).first()
+    if not produto:
+        return jsonify({"error": "Insumo não encontrado"}), 404
+
+    data_entrada = str(datetime.now())
 
     # Validações numéricas
     try:
-        qtd = int(dados["qtd_entrada"])
+        qtd = int(dados["quantidade"])
         valor = float(dados["valor_entrada"])
     except ValueError:
         return jsonify({"error": "Quantidade e valor devem ser numéricos"}), 400
@@ -260,20 +131,21 @@ def cadastrar_entrada():
         return jsonify({"error": "Quantidade e valor devem ser maiores que zero"}), 400
 
     # Atualiza o estoque do insumo
-    insumo.qtd_insumo += qtd
+    produto.qtd_produto += qtd
 
     # Cria a entrada
     nova_entrada = Entrada(
         nota_fiscal=dados["nota_fiscal"],
-        data_entrada=dados["data_entrada"],
-        qtd_entrada=qtd,
+        data_entrada=data_entrada,
+        quantidade=qtd,
         valor_entrada=valor,
-        insumo_id=insumo.id_insumo
+        id_produto=produto.id_produto,
+        id_pessoa=pessoa.id_pessoa
     )
 
     try:
         nova_entrada.save(local_session)
-        insumo.save(local_session)
+        produto.save(local_session)
 
         return jsonify({
             "success": "Entrada cadastrada com sucesso",
@@ -283,188 +155,57 @@ def cadastrar_entrada():
     except Exception as e:
         return jsonify({"error": f"Erro ao salvar entrada: {str(e)}"}), 500
 
-@app.route('/insumos', methods=['POST'])
-# @jwt_required()
-# @roles_required('admin')
-def cadastrar_insumo():
-    db_session = local_session()
-    try:
-        dados_insumo = request.get_json()
-
-        campos_obrigatorios = ["nome_insumo", "categoria_id", "custo"]
-
-        if not all(campo in dados_insumo for campo in campos_obrigatorios):
-            return jsonify({"error": "Campo inexistente"}), 400
-
-        if any(not dados_insumo[campo] for campo in campos_obrigatorios):
-            return jsonify({"error": "Preencher todos os campos"}), 400
-
-        else:
-            form_novo_insumo = Insumo(
-                nome_insumo=dados_insumo['nome_insumo'],
-                categoria_id=dados_insumo['categoria_id'],
-                custo=dados_insumo['custo'],
-            )
-            print(form_novo_insumo)
-            form_novo_insumo.save(db_session)
-
-            dicio = form_novo_insumo.serialize()
-            resultado = {"success": "Insumo cadastrado com sucesso", "insumos": dicio}
-
-            return jsonify(resultado), 201
-
-    except Exception as e:
-        return jsonify({"error": str(e)})
-    finally:
-        db_session.close()
-
-@app.route("/lanche_insumos", methods=["POST"])
-# @jwt_required()
-# @roles_required('admin')
-def cadastrar_lanche_insumo():
-    dados = request.json
-
-    # Verificar campos obrigatórios
-    campos_obrigatorios = ["lanche_id", "insumo_id", "qtd_insumo"]
-    if not all(campo in dados for campo in campos_obrigatorios):
-        return jsonify({"error": "Campos obrigatórios não informados"}), 400
-
-    if any(dados[campo] == "" for campo in campos_obrigatorios):
-        return jsonify({"error": "Preencher todos os campos"}), 400
-
-    lanche_id = dados["lanche_id"]
-    insumo_id = dados["insumo_id"]
-    qtd_insumo = dados["qtd_insumo"]
-
-    # Verificar se o lanche existe
-    lanche = local_session.query(Lanche).filter_by(id_lanche=lanche_id).first()
-    if not lanche:
-        return jsonify({"error": "Lanche não encontrado"}), 404
-
-    # Verificar se o insumo existe
-    insumo = local_session.query(Insumo).filter_by(id_insumo=insumo_id).first()
-    if not insumo:
-        return jsonify({"error": "Insumo não encontrado"}), 404
-
-    # Verificar se esse insumo já está vinculado ao lanche
-    ja_existe = local_session.query(Lanche_insumo).filter_by(
-        lanche_id=lanche_id, insumo_id=insumo_id
-    ).first()
-
-    if ja_existe:
-        return jsonify({"error": "Esse insumo já está vinculado a esse lanche"}), 409
-
-    try:
-        qtd = int(qtd_insumo)
-        if qtd <= 0:
-            return jsonify({"error": "Quantidade deve ser maior que zero"}), 400
-    except ValueError:
-        return jsonify({"error": "Quantidade deve ser numérica"}), 400
-
-    # Criar o vínculo lanche-insumo
-    novo_item_receita = Lanche_insumo(
-        lanche_id=lanche_id,
-        insumo_id=insumo_id,
-        qtd_insumo=qtd
-    )
-
-    try:
-        novo_item_receita.save(local_session)
-        return jsonify({
-            "success": "Insumo adicionado à receita do lanche com sucesso",
-            "lanche_insumo": novo_item_receita.serialize()
-        }), 201
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
 @app.route('/vendas', methods=['POST'])
-# @jwt_required()
-# @roles_required('garcom', 'cozinha', 'admin')
 def cadastrar_venda():
     db_session = local_session()
     try:
         dados = request.get_json()
-        campos = ["data_venda", "lanche_id", "pessoa_id", "qtd_lanche", "detalhamento"]
+        campos = ["forma_pagamento", "quantidade", "id_pessoa", "id_produto"]
 
         if not all(campo in dados for campo in campos):
             return jsonify({"error": "Campos obrigatórios não informados"}), 400
 
-        lanche_id = dados["lanche_id"]
-        pessoa_id = dados["pessoa_id"]
-        data_venda = dados["data_venda"]
-        detalhamento = dados["detalhamento"]
-        qtd_lanche = int(dados["qtd_lanche"])
-        endereco = dados['endereco']
-        forma_pagamento = dados['forma_pagamento']
+        forma_pagamento = dados["forma_pagamento"]
+        quantidade = dados["quantidade"]
+        data_emissao = str(datetime.now())
+        id_produto = dados["id_produto"]
+        id_pessoa = dados["id_pessoa"]
 
-        observacoes = dados.get("observacoes", {"adicionar": [], "remover": []})
+        produto = db_session.query(Produto).filter_by(id_produto=id_produto).first()
+        pessoa = db_session.query(Pessoa).filter_by(id_pessoa=id_pessoa).first()
 
-        lanche = db_session.query(Lanche).filter_by(id_lanche=lanche_id).first()
-        pessoa = db_session.query(Pessoa).filter_by(id_pessoa=pessoa_id).first()
-
-        if not lanche:
-            return jsonify({"error": "Lanche não encontrado"}), 404
+        if not produto:
+            return jsonify({"error": "produto não encontrado"}), 404
         if not pessoa:
             return jsonify({"error": "Pessoa não encontrada"}), 404
 
-        # Receita base do lanche
-        receita = db_session.query(Lanche_insumo).filter_by(lanche_id=lanche_id).all()
-        if not receita:
-            return jsonify({"error": "Esse lanche não tem receita cadastrada"}), 400
-
-        # Montar receita ajustada
-        receita_final = {item.insumo_id: item.qtd_insumo for item in receita}
-
-        # Remover insumos
-        for rem in observacoes.get("remover", []):
-            if rem["insumo_id"] in receita_final:
-                receita_final[rem["insumo_id"]] = max(
-                    0, receita_final[rem["insumo_id"]] - rem["qtd"] * 100
-                )
-
-        # Adicionar insumos extras
-        for add in observacoes.get("adicionar", []):
-            receita_final[add["insumo_id"]] = receita_final.get(add["insumo_id"], 0) + add["qtd"] * 100
-
         # Verificar estoque
-        for insumo_id, qtd in receita_final.items():
-            insumo = db_session.query(Insumo).filter_by(id_insumo=insumo_id).first()
-            if not insumo:
-                return jsonify({"error": f"Insumo ID {insumo_id} não encontrado"}), 404
-            if insumo.qtd_insumo < qtd * qtd_lanche:
-                return jsonify({"error": f"Estoque insuficiente para: {insumo.nome_insumo}"}), 400
+        if produto.qtd_produto < quantidade:
+            return jsonify({"error": f"Estoque insuficiente para: {produto.nome_produto}"}), 400
 
-        # Dar baixa nos insumos
-        for insumo_id, qtd in receita_final.items():
-            insumo = db_session.query(Insumo).filter_by(id_insumo=insumo_id).first()
-            insumo.qtd_insumo -= qtd * qtd_lanche
-            db_session.add(insumo)
-
-        # Converter chaves para string antes de salvar
-        receita_final_str_keys = {str(k): v for k, v in receita_final.items()}
+        # Dar baixa no produto
+        produto = db_session.query(Produto).filter_by(id_produto=id_produto).first()
+        produto.qtd_produto -= quantidade
+        db_session.add(produto)
 
         # Registrar vendas
         vendas_registradas = []
-        for _ in range(qtd_lanche):
+        for _ in range(quantidade):
             nova_venda = Venda(
-                data_venda=data_venda,
-                lanche_id=lanche_id,
-                pessoa_id=pessoa_id,
-                valor_venda=lanche.valor_lanche,
-                detalhamento=detalhamento,
-                status_venda=True,
-                endereco=endereco,
+                data_emissao=data_emissao,
+                id_produto=id_produto,
+                id_pessoa=id_pessoa,
+                quantidade=quantidade,
+                valor_venda=produto.custo_produto,
                 forma_pagamento=forma_pagamento,
-                ajustes_receita=json.dumps(receita_final_str_keys)
             )
             nova_venda.save(db_session)
             venda_dict = nova_venda.serialize()
             # converter de volta para int no retorno
-            venda_dict["ajustes_receita"] = {int(k): v for k, v in receita_final_str_keys.items()}
             vendas_registradas.append(venda_dict)
 
         return jsonify({
-            "success": f"{qtd_lanche} vendas registradas com sucesso",
+            "success": f"{quantidade} vendas registradas com sucesso",
             "vendas": vendas_registradas
         }), 201
 
@@ -474,10 +215,7 @@ def cadastrar_venda():
     finally:
         db_session.close()
 
-
 @app.route('/categorias', methods=['POST'])
-# @jwt_required()
-# @roles_required('admin')
 def cadastrar_categoria():
     db_session = local_session()
     try:
@@ -496,7 +234,6 @@ def cadastrar_categoria():
             form_nova_categoria = Categoria(
                 nome_categoria=nome_categoria,
             )
-            print(form_nova_categoria)
             form_nova_categoria.save(db_session)
 
             dicio = form_nova_categoria.serialize()
@@ -509,166 +246,27 @@ def cadastrar_categoria():
         db_session.close()
 
 # LISTAR (GET)
-@app.route('/vendas/receitas', methods=['GET'])
-# @jwt_required()
-# @roles_required('cozinha', 'admin')
-def listar_receitas_vendas():
-    db_session = local_session()
-    try:
-        # Pega apenas vendas ativas
-        vendas = db_session.query(Venda).filter_by(status_venda=True).all()
-        vendas_receitas = []
-
-        for venda in vendas:
-            lanche = db_session.query(Lanche).filter_by(id_lanche=venda.lanche_id).first()
-            if not lanche:
-                continue
-
-            # Receita base do lanche
-            receita_base = db_session.query(Lanche_insumo).filter_by(lanche_id=lanche.id_lanche).all()
-            receita_dict = {str(item.insumo_id): item.qtd_insumo for item in receita_base}
-
-            # Aplicar ajustes da venda
-            if hasattr(venda, "ajustes_receita") and venda.ajustes_receita:
-                ajustes = json.loads(venda.ajustes_receita)
-                for insumo_id, qtd in ajustes.items():
-                    receita_dict[str(insumo_id)] = qtd  # sobrescreve ou adiciona
-
-            # Transformar em lista de insumos com nome
-            receita_completa = []
-            for insumo_id, qtd in receita_dict.items():
-                insumo = db_session.query(Insumo).filter_by(id_insumo=int(insumo_id)).first()
-                if insumo:
-                    receita_completa.append({
-                        "insumo_id": insumo.id_insumo,
-                        "nome": insumo.nome_insumo,
-                        "quantidade": qtd
-                    })
-
-            vendas_receitas.append({
-                "venda_id": venda.id_venda,
-                "lanche": lanche.nome_lanche,
-                "pessoa_id": venda.pessoa_id,
-                "receita_completa": receita_completa
-            })
-
-        return jsonify({"vendas_receitas": vendas_receitas}), 200
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-    finally:
-        db_session.close()
-
-@app.route('/lanches', methods=['GET'])
-# @jwt_required()
-# @roles_required('cliente', 'garcom', 'cozinha', 'admin')
-def listar_lanches():
+@app.route('/produtos', methods=['GET'])
+def listar_produtos():
     db_session = local_session()
     try:
 
-        sql_lanche = select(Lanche)
-        resultado_lanches = db_session.execute(sql_lanche).scalars()
-        lanches = []
+        sql_produto = select(Produto)
+        resultado_produtos = db_session.execute(sql_produto).scalars()
+        produtos = []
 
-        for n in resultado_lanches:
-            lanches.append(n.serialize())
-            print(lanches[-1])
+        for n in resultado_produtos:
+            produtos.append(n.serialize())
         return jsonify({
-            "lanches": lanches,
+            "produtos": produtos,
             "success": "Listado com sucesso",
         })
     except Exception as e:
         return jsonify({"error": str(e)})
     finally:
         db_session.close()
-
-@app.route('/insumos', methods=['GET'])
-# @jwt_required()
-# @roles_required('admin')
-def listar_insumos():
-    db_session = local_session()
-    try:
-
-        sql_insumos = select(Insumo)
-        resultado_insumos = db_session.execute(sql_insumos).scalars()
-        insumos = []
-        for n in resultado_insumos:
-            insumos.append(n.serialize())
-            print(insumos[-1])
-        return jsonify({
-            "insumos": insumos,
-            "success": "Listado com sucesso",
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)})
-    finally:
-        db_session.close()
-
-@app.route('/lanche_insumos', methods=['GET'])
-# @jwt_required()
-# @roles_required('admin')
-def listar_lanche_insumos():
-    db_session = local_session()
-    try:
-
-        sql_lanche_insumo = select(Lanche_insumo)
-        resultado_lanche_insumos = db_session.execute(sql_lanche_insumo).scalars()
-        lanche_insumos = []
-
-        for n in resultado_lanche_insumos:
-            lanche_insumos.append(n.serialize())
-            print(lanche_insumos[-1])
-        return jsonify({
-            "lanche_insumos": lanche_insumos,
-            "success": "Listado com sucesso",
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)})
-    finally:
-        db_session.close()
-
-@app.route('/lanche_receita/<int:lanche_id>', methods=['GET'])
-# @jwt_required()
-# @roles_required('cozinha', 'admin')
-def listar_receita_lanche(lanche_id):
-    db_session = local_session()
-    try:
-        # Verifica se o lanche existe
-        lanche = db_session.query(Lanche).filter_by(id_lanche=lanche_id).first()
-        if not lanche:
-            return jsonify({"error": "Lanche não encontrado"}), 404
-
-        # Pega os insumos do lanche
-        lanche_insumos = db_session.query(Lanche_insumo).filter_by(lanche_id=lanche_id).all()
-        if not lanche_insumos:
-            return jsonify({"error": "Este lanche não possui insumos cadastrados"}), 400
-
-        # Monta a receita
-        receita = []
-        for item in lanche_insumos:
-            insumo = db_session.query(Insumo).filter_by(id_insumo=item.insumo_id).first()
-            if insumo:
-                receita.append({
-                    "insumo_id": insumo.id_insumo,
-                    "nome_insumo": insumo.nome_insumo,
-                    "quantidade_base": item.qtd_insumo
-                })
-
-        return jsonify({
-            "lanche_id": lanche.id_lanche,
-            "nome_lanche": lanche.nome_lanche,
-            "receita": receita
-        }), 200
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-    finally:
-        db_session.close()
-
 
 @app.route('/categorias', methods=['GET'])
-# @jwt_required()
-# @roles_required('admin')
 def listar_categorias():
     db_session = local_session()
     try:
@@ -677,7 +275,6 @@ def listar_categorias():
         categorias = []
         for n in resultado_categorias:
             categorias.append(n.serialize())
-            print(categorias[-1])
         return jsonify({
             "categorias": categorias,
             "success": "Listado com sucesso",
@@ -688,8 +285,6 @@ def listar_categorias():
         db_session.close()
 
 @app.route('/entradas', methods=['GET'])
-# @jwt_required()
-# @roles_required('admin')
 def listar_entradas():
     db_session = local_session()
     try:
@@ -698,7 +293,6 @@ def listar_entradas():
         entradas = []
         for n in resultado_entradas:
             entradas.append(n.serialize())
-            print(entradas[-1])
         return jsonify({
             "entradas": entradas,
             "success": "Listado com sucesso",
@@ -707,31 +301,8 @@ def listar_entradas():
         return jsonify({"error": str(e)})
     finally:
         db_session.close()
-@app.route('/vendas_id/<id_mesa>', methods=['GET'])
-# @jwt_required()
-# @roles_required('admin')
-def listar_vendas_id(id_mesa):
-    db_session = local_session()
-    try:
-        sql_vendas = db_session.execute(select(Venda).where(mesa=id_mesa)).scalar()
-        if not sql_vendas:
-            return jsonify({'error':'venda não encontrada'})
-        return jsonify({"sucesso":"venda encontrada com sucesso",
-                        "id_venda": sql_vendas.id_venda,
-                        "data_venda": sql_vendas.data_venda,
-                        "valor_venda":sql_vendas.valor_venda,
-                        "status_venda": sql_vendas.status_venda,
-                        "mesa":sql_vendas.mesa,
-                        "lanche_id":sql_vendas.lanche_id,
-                        "pessoa_id":sql_vendas.pessoa_id})
 
-    except Exception as e:
-        return jsonify({"error": str(e)})
-    finally:
-        db_session.close()
 @app.route('/vendas', methods=['GET'])
-# @jwt_required()
-# @roles_required('admin')
 def listar_vendas():
     db_session = local_session()
     try:
@@ -740,7 +311,6 @@ def listar_vendas():
         vendas = []
         for n in venda_resultado:
             vendas.append(n.serialize())
-            print(vendas[-1])
         return jsonify({
             "vendas": vendas
         })
@@ -748,9 +318,8 @@ def listar_vendas():
         return jsonify({"error": str(e)})
     finally:
         db_session.close()
+
 @app.route('/pessoas', methods=['GET'])
-# @jwt_required()
-# @roles_required('admin')
 def listar_pessoas():
     db_session = local_session()
     try:
@@ -759,7 +328,6 @@ def listar_pessoas():
         pessoas = []
         for n in resultado_pessoas:
             pessoas.append(n.serialize())
-            print(pessoas[-1])
 
         return jsonify({
             "pessoas": pessoas,
@@ -770,64 +338,38 @@ def listar_pessoas():
     finally:
         db_session.close()
 
-@app.route('/get_insumo_id/<id_insumo>', methods=['GET'])
-# @jwt_required()
-# @roles_required('cozinha', 'admin')
-def get_insumo_id(id_insumo):
-    db_session = local_session()
-    try:
-        insumo = db_session.execute(select(Insumo).filter_by(id=int(id_insumo))).scalar()
-
-        if not insumo:
-            return jsonify({
-                "error": "Insumo encontrado"
-            })
-
-        return jsonify({
-            "success": "Insumo encontrado com sucesso",
-            "id_insumo": insumo.id_insumo,
-            "nome_insumo": insumo.nome_insumo,
-            "qtd_insumo": insumo.qtd_insumo,
-            "validade": insumo.validade,
-            "categoria_id": insumo.categoria_id,
-        })
-    except Exception as e:
-        return jsonify({
-            "error": "Valor inválido"
-        })
-    finally:
-        db_session.close()
-
 # EDITAR (PUT)
-@app.route('/lanches/<id_lanche>', methods=['PUT'])
-# @jwt_required()
-def editar_lanche(id_lanche):
+@app.route('/produtos/<id_produto>', methods=['PUT'])
+def editar_produto(id_produto):
     db_session = local_session()
     try:
-        dados_editar_lanche = request.get_json()
+        dados_editar_produto = request.get_json()
 
-        lanche_resultado = db_session.execute(select(Lanche).filter_by(id_lanche=int(id_lanche))).scalar()
-        print(lanche_resultado)
+        produto_resultado = db_session.execute(select(Produto).filter_by(id_produto=int(id_produto))).scalar()
 
-        if not lanche_resultado:
-            return jsonify({"error": "Lanche não encontrado"}), 400
 
-        campos_obrigatorios = ["nome_lanche", "descricao_lanche", "valor_lanche"]
+        if not produto_resultado:
+            return jsonify({"error": "produto não encontrado"}), 400
 
-        if not all(campo in dados_editar_lanche for campo in campos_obrigatorios):
-            return jsonify({"error": "Campo inexistente"}), 400
+        campos_obrigatorios = ["id_categoria", "nome_produto", "tamanho", "genero", "marca_produto", "custo_produto"]
 
-        if any(not dados_editar_lanche[campo] for campo in campos_obrigatorios):
+        if any(not dados_editar_produto[campo] for campo in campos_obrigatorios):
             return jsonify({"error": "Preencher todos os campos"}), 400
 
-        else:
-            lanche_resultado.nome_lanche = dados_editar_lanche['nome_lanche']
-            lanche_resultado.valor_lanche = dados_editar_lanche['valor_lanche']
-            lanche_resultado.descricao_lanche = dados_editar_lanche['descricao_lanche']
+        if not all(campo in dados_editar_produto for campo in campos_obrigatorios):
+            return jsonify({"error": "Campo inexistente"}), 400
 
-            lanche_resultado.save(db_session)
-            dicio = lanche_resultado.serialize()
-            resultado = {"success": "lanche editado com sucesso", "lanches": dicio}
+        else:
+            produto_resultado.nome_produto = dados_editar_produto['nome_produto']
+            produto_resultado.tamanho = dados_editar_produto['tamanho']
+            produto_resultado.marca_produto = dados_editar_produto['marca_produto']
+            produto_resultado.custo_produto = dados_editar_produto['custo_produto']
+            produto_resultado.genero = dados_editar_produto['genero']
+            produto_resultado.id_categoria = dados_editar_produto['id_categoria']
+
+            produto_resultado.save(db_session)
+            dicio = produto_resultado.serialize()
+            resultado = {"success": "produto editado com sucesso", "produtos": dicio}
 
             return jsonify(resultado), 201
 
@@ -837,60 +379,17 @@ def editar_lanche(id_lanche):
         }), 400
 
     except Exception as e:
-        return jsonify({"error": str(e)})
-    finally:
-        db_session.close()
-
-@app.route('/insumos/<id_insumo>', methods=['PUT'])
-# @jwt_required()
-def editar_insumo(id_insumo):
-    db_session = local_session()
-    try:
-        dados_editar_insumo = request.get_json()
-
-        insumo_resultado = db_session.execute(select(Insumo).filter_by(id_insumo=int(id_insumo))).scalar()
-        print(insumo_resultado)
-
-        if not insumo_resultado:
-            return jsonify({"error": "Insumo não encontrado"}), 400
-
-        campos_obrigatorios = ["nome_insumo", "categoria_id"]
-
-        if not all(campo in dados_editar_insumo for campo in campos_obrigatorios):
-            return jsonify({"error": "Campo inexistente"}), 400
-
-        if any(not dados_editar_insumo[campo] for campo in campos_obrigatorios):
-            return jsonify({"error": "Preencher todos os campos"}), 400
-
-        else:
-            insumo_resultado.nome_lanche = dados_editar_insumo['nome_insumo']
-            insumo_resultado.categoria_id = dados_editar_insumo['categoria_id']
-
-            insumo_resultado.save(db_session)
-            dicio = insumo_resultado.serialize()
-            resultado = {"success": "insumo editado com sucesso", "insumos": dicio}
-
-            return jsonify(resultado), 201
-
-    except ValueError:
-        return jsonify({
-            "error": "Valor inserido inválido"
-        }), 400
-
-    except Exception as e:
-        return jsonify({"error": str(e)})
+        return jsonify({"error": str(e)}), 500
     finally:
         db_session.close()
 
 @app.route('/categorias/<id_categoria>', methods=['PUT'])
-# @jwt_required()
 def editar_categoria(id_categoria):
     db_session = local_session()
     try:
         dados_editar_categoria = request.get_json()
 
         categoria_resultado = db_session.execute(select(Categoria).filter_by(id_categoria=int(id_categoria))).scalar()
-        print(categoria_resultado)
 
         if not categoria_resultado:
             return jsonify({
@@ -935,27 +434,25 @@ def editar_pessoa(id_pessoa):
         dados_editar_pessoa = request.get_json()
 
         pessoa_resultado = db_session.execute(select(Pessoa).filter_by(id_pessoa=int(id_pessoa))).scalar()
-        print(pessoa_resultado)
 
         if not pessoa_resultado:
             return jsonify({"error": "Pessoa não encontrada"}), 400
 
-        campos_obrigatorios = ["nome_pessoa", "cpf", "salario", "cargo", "senha_hash", "cpf_pessoa"]
-
-        if not all(campo in dados_editar_pessoa for campo in campos_obrigatorios):
-            return jsonify({"error": "Campo inexistente"}), 400
+        campos_obrigatorios = ["nome_pessoa", "cargo", "senha", "cpf_pessoa"]
 
         if any(not dados_editar_pessoa[campo] for campo in campos_obrigatorios):
             return jsonify({"error": "Preencher todos os campos"}), 400
 
+        if not all(campo in dados_editar_pessoa for campo in campos_obrigatorios):
+            return jsonify({"error": "Campo inexistente"}), 400
+
         else:
             pessoa_resultado.nome_pessoa = dados_editar_pessoa['nome_pessoa']
-            pessoa_resultado.cpf = dados_editar_pessoa['cpf']
-            pessoa_resultado.salario = dados_editar_pessoa['salario']
             pessoa_resultado.cargo = dados_editar_pessoa['cargo']
-            pessoa_resultado.senha_hash = dados_editar_pessoa['senha_hash']
+            pessoa_resultado.senha = dados_editar_pessoa['senha']
             pessoa_resultado.cpf_pessoa = dados_editar_pessoa['cpf_pessoa']
 
+            pessoa_resultado.set_senha_hash(pessoa_resultado.senha)
             pessoa_resultado.save(db_session)
 
             dicio = pessoa_resultado.serialize()
@@ -972,32 +469,6 @@ def editar_pessoa(id_pessoa):
         return jsonify({"error": str(e)})
     finally:
         db_session.close()
-
-@app.route("/lanche_insumo", methods=["DELETE"])
-# @jwt_required()
-def deletar_lanche_insumo():
-    dados = request.json
-
-    # Verificação dos campos obrigatórios
-    if not dados or "lanche_id" not in dados or "insumo_id" not in dados:
-        return jsonify({"error": "Informe 'lanche_id' e 'insumo_id' no corpo da requisição"}), 400
-
-    lanche_id = dados["lanche_id"]
-    insumo_id = dados["insumo_id"]
-
-    # Verificar se o vínculo existe
-    relacionamento = local_session.query(Lanche_insumo).filter_by(
-        lanche_id=lanche_id, insumo_id=insumo_id
-    ).first()
-
-    if not relacionamento:
-        return jsonify({"error": "Esse insumo não está vinculado a esse lanche"}), 404
-
-    try:
-        relacionamento.delete(local_session)
-        return jsonify({"success": "Relacionamento removido com sucesso"}), 200
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
 
 if __name__ == '__main__':
     app.run(debug=True, host="0.0.0.0", port=5000)
